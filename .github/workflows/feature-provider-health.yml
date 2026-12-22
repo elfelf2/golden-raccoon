@@ -1,0 +1,37 @@
+name: Feature · provider health
+
+on:
+  pull_request:
+    paths:
+      - "frontend/src/server/providers/**"
+      - "frontend/src/server/observability/workbenchMetrics/**"
+      - "frontend/src/server/observability/health.ts"
+      - "frontend/src/app/operations/page.tsx"
+      - "frontend/instrumentation.ts"
+      - "frontend/tests/features/provider-health/**"
+      - "docs/PROVIDER_RESILIENCE.md"
+      - ".github/workflows/feature-provider-health.yml"
+  push:
+    branches: [main]
+
+concurrency:
+  group: feature-provider-health-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  focused-suite:
+    name: provider-health focused suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --prefix frontend
+      - working-directory: frontend
+        run: npx vitest run tests/features/provider-health src/server/observability/__tests__/workbench-metrics.test.ts

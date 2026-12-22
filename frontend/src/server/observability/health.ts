@@ -4,6 +4,7 @@ import { getReleaseReadinessHealth } from "@/server/operations/releaseReadiness"
 import { getPortfolioProviderHealth } from "@/server/portfolio/getPortfolio";
 import { getStorageHealth, listAgentRunRecords } from "@/server/storage";
 import { getConfiguredProviderHealth, getExecutionDisableFlags, getProviderCircuitHealth } from "@/server/observability/providerHealth";
+import { getProviderRegistryHealth } from "@/server/providers/registry";
 
 function getLastSuccessfulProviderCall() {
   const records = listAgentRunRecords();
@@ -37,6 +38,7 @@ export function getProductionHealth() {
     executionDisableFlags: getExecutionDisableFlags(),
     providerResilience: {
       circuits: getProviderCircuitHealth(),
+      registry: getProviderRegistryHealth(),
       boundedRetries: true,
       crossNetworkFailover: false,
     },

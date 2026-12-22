@@ -19,6 +19,7 @@
     "test:alerts:ui": "NODE_OPTIONS='--require ./scripts/stub-server-only.cjs' tsx --tsconfig tsconfig.json scripts/alert-fixture-check.ts",
     "test:stellar-portfolio": "tsx --tsconfig tsconfig.json scripts/stellar-portfolio-check.ts",
     "test:provider-resilience": "tsx --tsconfig tsconfig.json scripts/provider-resilience-check.ts",
+    "test:provider-health": "vitest run tests/features/provider-health",
     "test:contrast": "tsx --tsconfig tsconfig.json scripts/contrast-check.ts",
     "test:a11y": "npm run test:contrast && tsx --tsconfig tsconfig.json scripts/a11y-check.ts",
     "verify": "npm run test:auto-mode && npm run test:agents && npm run test:stellar-portfolio && npm run test:alerts && npm run test:a11y && npm run test:pubnet-gate && npm run test:wallet-capabilities && npm run test:responsive && npm run lint && npm run build && npm run test:portfolio-stress",

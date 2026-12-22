@@ -7,7 +7,9 @@
 // when several workbenches run concurrently.
 //
 // Recording is fail-open: a fault in the metrics path never changes the
-// workbench result, status code or thrown error.
+// workbench result, status code or thrown error. An open provider circuit is
+// the exception: the wrapper reports `provider_unavailable` so every workbench
+// fails the same way without waiting on another slow timeout.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { metrics, type Counter, type Histogram } from "@opentelemetry/api";
@@ -21,6 +23,9 @@ import {
 } from "./outcome";
 import { isProviderName, resolveProviderName, type ProviderName } from "./providers";
 import { isWorkbenchId, recordProviderCall, recordWorkbenchRequest, registerWorkbench } from "./store";
+import { getShortCircuitedProvider, runWithCircuitContext } from "@/server/providers/circuitContext";
+import { ensureProviderFetchGuard, setProviderFetchMetricsHook } from "@/server/providers/fetchGuard";
+import { getProviderRegistry, isProviderUnavailableError, type RegisteredProviderId } from "@/server/providers/registry";
 
 /** OpenTelemetry instrument names. Attributes are limited to the allowlist in `metricAttributes`. */
 export const WORKBENCH_METRIC_NAMES = {
@@ -36,11 +41,8 @@ const UNKNOWN_WORKBENCH = "unknown";
 
 type WorkbenchRun = { workbench: string };
 
-type FetchLike = (...args: never[]) => unknown;
-
 const holder = globalThis as typeof globalThis & {
   __goldenRaccoonWorkbenchRun?: AsyncLocalStorage<WorkbenchRun>;
-  __goldenRaccoonWorkbenchFetch?: WeakSet<object>;
 };
 
 // The context and the set of instrumented fetch functions live on globalThis so
@@ -48,11 +50,6 @@ const holder = globalThis as typeof globalThis & {
 function runContext(): AsyncLocalStorage<WorkbenchRun> {
   holder.__goldenRaccoonWorkbenchRun ??= new AsyncLocalStorage<WorkbenchRun>();
   return holder.__goldenRaccoonWorkbenchRun;
-}
-
-function instrumentedFetches(): WeakSet<object> {
-  holder.__goldenRaccoonWorkbenchFetch ??= new WeakSet<object>();
-  return holder.__goldenRaccoonWorkbenchFetch;
 }
 
 function now() {
@@ -188,28 +185,52 @@ export async function observeProviderCall<T>(
  * set on `fetch` by the framework or by test doubles stay visible.
  */
 export function ensureFetchInstrumentation() {
-  const current = globalThis.fetch as unknown;
-  if (typeof current !== "function" || instrumentedFetches().has(current)) return;
+  setProviderFetchMetricsHook((input, invoke) => {
+    if (!getActiveWorkbench()) return invoke();
 
-  const proxy = new Proxy(current as FetchLike, {
-    apply(target, thisArg, args) {
-      const invoke = () => Reflect.apply(target, thisArg, args) as Promise<unknown>;
-      if (!getActiveWorkbench()) return invoke();
-
-      let provider: ProviderName = "other";
-      try {
-        provider = resolveProviderName(args[0]);
-      } catch {
-        provider = "other";
-      }
-      return observeProviderCall(provider, invoke, (response) =>
-        response instanceof Response ? classifyProviderStatus(response.status) : "ok",
-      );
-    },
+    let provider: ProviderName = "other";
+    try {
+      provider = resolveProviderName(input);
+    } catch {
+      provider = "other";
+    }
+    return observeProviderCall(provider, invoke, (response) =>
+      response instanceof Response ? classifyProviderStatus(response.status) : "ok",
+    );
   });
+  ensureProviderFetchGuard();
+}
 
-  instrumentedFetches().add(proxy);
-  globalThis.fetch = proxy as unknown as typeof fetch;
+
+function providerUnavailableResponse(provider: RegisteredProviderId) {
+  const retryAfter = String(getProviderRegistry().retryAfterSeconds(provider));
+  return Response.json(
+    {
+      error: "provider_unavailable",
+      provider,
+      message: `${provider} is unavailable because its circuit is open.`,
+    },
+    { status: 503, headers: { "cache-control": "no-store", "retry-after": retryAfter } },
+  );
+}
+
+async function normalizeCircuitOpenResult<T>(result: T): Promise<T | Response> {
+  const provider = getShortCircuitedProvider();
+  if (!provider || !(result instanceof Response) || result.status < 500) return result;
+
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = await result.clone().json();
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+
+  const retryAfter = String(getProviderRegistry().retryAfterSeconds(provider));
+  return Response.json(
+    { ...body, error: "provider_unavailable", provider },
+    { status: 503, headers: { "cache-control": "no-store", "retry-after": retryAfter } },
+  );
 }
 
 /**
@@ -228,17 +249,25 @@ export function withWorkbenchMetrics<Args extends unknown[], Result>(
   safely(() => registerWorkbench(workbench));
 
   return async (...args: Args): Promise<Result> => {
-    safely(ensureFetchInstrumentation);
+    safely(() => {
+      ensureProviderFetchGuard();
+      ensureFetchInstrumentation();
+    });
     const startedAt = now();
     let durationMs: number | undefined;
     let outcome: WorkbenchOutcome = "internal_error";
     try {
-      const result = await runContext().run({ workbench }, () => handler(...args));
+      const result = await runWithCircuitContext(() => runContext().run({ workbench }, () => handler(...args)));
       durationMs = now() - startedAt;
-      outcome = await classifyResult(result).catch(() => "internal_error" as const);
-      return result;
+      const normalized = await normalizeCircuitOpenResult(result);
+      outcome = await classifyResult(normalized).catch(() => "internal_error" as const);
+      return normalized as Result;
     } catch (error) {
       durationMs = now() - startedAt;
+      if (isProviderUnavailableError(error)) {
+        outcome = "provider_error";
+        return providerUnavailableResponse(error.provider) as Result;
+      }
       outcome = classifyThrownError(error);
       throw error;
     } finally {

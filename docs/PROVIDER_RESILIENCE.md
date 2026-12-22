@@ -21,6 +21,10 @@ Stellar RPC candidates are probed for health, network passphrase, protocol level
 
 EVM quote responses are checked for the requested application chain and required quote shape. Non-success HTTP responses are no longer converted to empty market data: 429 and 5xx responses reach the retry/circuit policy, while a genuine 404 or empty route remains a transparent no-route result.
 
+## Named workbench providers
+
+Horizon, Stellar RPC, EVM RPC, DexScreener and GoPlus share a process-wide registry. Each name has its own health snapshot, circuit breaker and retry backoff. Workbench `fetch` calls to those hosts go through the registry: an open breaker throws immediately and the workbench reports `provider_unavailable` instead of waiting on another slow timeout. The operations page lists each registered provider's health, circuit state and next retry time.
+
 ## Health and privacy
 
 `GET /api/health` exposes bounded circuit telemetry: state, sample count, error rate, average latency, and a 0–100 health score. It never exposes provider credentials, query tokens, Stellar wallet IDs, or EVM wallet addresses. Provider URLs are reduced to their public origin before entering attempts or health metadata, and error text passes through structured redaction.

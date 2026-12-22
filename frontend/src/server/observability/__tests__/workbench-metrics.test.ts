@@ -20,6 +20,7 @@ import {
   withWorkbenchMetrics,
   type WorkbenchOutcome,
 } from "../workbenchMetrics";
+import { resetProviderRegistryForTests } from "@/server/providers/registry";
 
 const STELLAR_ACCOUNT = "GCO26XZOAAZEMBXUBKOP5Y2D4D3ZNNV65VOKMUDJ5PZJB5F3BFF6IUU6";
 const EVM_ACCOUNT = "0x1234567890123456789012345678901234567890";
@@ -45,6 +46,7 @@ function record(workbench: string, outcome: WorkbenchOutcome, durationMs: number
 
 beforeEach(() => {
   resetWorkbenchMetricsForTests();
+  resetProviderRegistryForTests();
 });
 
 afterEach(() => {
